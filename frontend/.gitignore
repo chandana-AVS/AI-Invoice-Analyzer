@@ -1,0 +1,17 @@
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# tsc build artifacts
+*.tsbuildinfo
+vite.config.d.ts
+vite.config.js
+.env
+.env.local
+
+# Editor
+.vscode/
+.idea/
+.DS_Store
+*.log

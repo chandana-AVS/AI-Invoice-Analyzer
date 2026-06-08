@@ -1,0 +1,24 @@
+# --- Web framework ---
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+python-multipart==0.0.20         # file uploads
+pydantic==2.10.4
+pydantic-settings==2.7.1
+
+# --- Supabase / DB ---
+supabase==2.11.0                 # python client (Postgres + Storage + Auth)
+
+# --- AI: Anthropic Claude (extraction via vision/text + RAG answering) ---
+anthropic>=0.40.0
+
+# --- Text extraction ---
+pdfplumber==0.11.5               # PDF text layer
+PyMuPDF==1.25.1                  # fast PDF + render fallback
+pdf2image==1.17.0                # scanned PDF -> images (needs poppler)
+pytesseract==0.3.13              # OCR (needs Tesseract installed)
+Pillow==11.1.0                   # image handling
+python-docx==1.1.2               # .docx
+
+# --- utils ---
+rapidfuzz==3.11.0                # fuzzy vendor matching for duplicates
+python-dotenv==1.0.1

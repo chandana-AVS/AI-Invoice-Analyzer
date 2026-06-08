@@ -1,0 +1,73 @@
+# AI Invoice Analyzer — Backend (FastAPI)
+
+Extract, store, de-duplicate and query invoices using Claude, with
+Supabase (Postgres + Storage + Auth) as the data layer.
+
+## Stack
+- **FastAPI** — REST API
+- **Supabase** — Postgres DB, file Storage, Auth
+- **Anthropic Claude** — structured extraction (text + vision OCR) and AI search
+- **pdfplumber / python-docx** — text-layer extraction (Claude vision handles scans/images)
+
+## Endpoints
+| Method | Path | Purpose |
+|--------|------|---------|
+| GET  | `/health` | liveness check |
+| POST | `/invoices` | upload + full processing pipeline |
+| GET  | `/invoices` | list current user's invoices |
+| GET  | `/invoices/{id}` | get one invoice |
+| DELETE | `/invoices/{id}` | delete an invoice |
+| POST | `/search` | natural-language RAG query |
+| GET  | `/dashboard/stats` | totals, monthly + vendor spend |
+
+All endpoints except `/health` require `Authorization: Bearer <supabase-jwt>`.
+
+## Setup
+
+### 1. Python env
+```powershell
+cd "D:\Invoice reader\backend"
+py -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+```
+
+### 2. System dependencies (Windows)
+None required. Claude reads scanned PDFs and images directly via its vision
+model, and digital PDFs/DOCX are parsed by pure-Python libraries. (Tesseract /
+Poppler are **not** needed.)
+
+### 3. Environment
+There is a **single shared `.env` at the project root** (`../.env`), used by both
+the backend and the frontend. The backend resolves it by absolute path, so it
+works regardless of the working directory.
+```powershell
+cd ..
+copy .env.example .env
+# edit .env: SUPABASE_SERVICE_ROLE_KEY, GEMINI_API_KEY, etc.
+```
+
+### 4. Database
+Open Supabase Dashboard → SQL Editor → paste & run `schema.sql`.
+
+### 5. Run
+```powershell
+uvicorn app.main:app --reload
+```
+Open http://localhost:8000/docs for interactive API docs.
+
+## Project layout
+```
+backend/
+├── app/
+│   ├── main.py            # FastAPI app + CORS + routers
+│   ├── config.py          # env settings
+│   ├── db.py              # Supabase client (service_role)
+│   ├── auth.py            # JWT verification dependency
+│   ├── schemas.py         # pydantic models
+│   ├── routers/           # invoices, search, dashboard
+│   └── services/          # ocr, extraction, duplicates, rag, storage
+├── schema.sql             # Supabase tables + RLS + RAG RPC
+├── requirements.txt
+└── .env.example
+```
