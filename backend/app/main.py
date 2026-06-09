@@ -1,5 +1,5 @@
 """FastAPI application entry point."""
-import anthropic
+import openai
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -28,46 +28,58 @@ app.include_router(search.router)
 app.include_router(dashboard.router)
 
 
-# --- Friendly Claude error handling (instead of raw 500 stack traces) ---
-@app.exception_handler(anthropic.RateLimitError)
-async def rate_limited(_: Request, exc: anthropic.RateLimitError):
+# --- Friendly Azure OpenAI error handling (instead of raw 500 stack traces) ---
+@app.exception_handler(openai.RateLimitError)
+async def rate_limited(_: Request, exc: openai.RateLimitError):
     return JSONResponse(
         status_code=429,
         content={
             "detail": (
-                "Claude rate limit / quota exceeded. Check your Anthropic plan "
-                "and credit balance, or try again shortly."
+                "Azure OpenAI rate limit / quota exceeded. Check your deployment's "
+                "quota (TPM) in Azure, or try again shortly."
             )
         },
     )
 
 
-@app.exception_handler(anthropic.AuthenticationError)
-async def bad_key(_: Request, exc: anthropic.AuthenticationError):
+@app.exception_handler(openai.AuthenticationError)
+async def bad_key(_: Request, exc: openai.AuthenticationError):
     return JSONResponse(
         status_code=401,
-        content={"detail": "Invalid Anthropic API key (ANTHROPIC_API_KEY)."},
+        content={"detail": "Invalid Azure OpenAI key or endpoint (check AZURE_OPENAI_*)."},
     )
 
 
-@app.exception_handler(anthropic.APIStatusError)
-async def claude_error(_: Request, exc: anthropic.APIStatusError):
+@app.exception_handler(openai.NotFoundError)
+async def not_found(_: Request, exc: openai.NotFoundError):
+    return JSONResponse(
+        status_code=404,
+        content={
+            "detail": (
+                "Azure deployment not found. AZURE_OPENAI_DEPLOYMENT must match the "
+                "deployment name you created in Azure (not the base model name)."
+            )
+        },
+    )
+
+
+@app.exception_handler(openai.APIStatusError)
+async def openai_error(_: Request, exc: openai.APIStatusError):
     return JSONResponse(
         status_code=502,
-        content={"detail": f"Claude API error: {getattr(exc, 'message', str(exc))}"},
+        content={"detail": f"Azure OpenAI error: {getattr(exc, 'message', str(exc))}"},
     )
 
 
 # APITimeoutError is a subclass of APIConnectionError, so this covers both.
-@app.exception_handler(anthropic.APIConnectionError)
-async def claude_unreachable(_: Request, exc: anthropic.APIConnectionError):
+@app.exception_handler(openai.APIConnectionError)
+async def openai_unreachable(_: Request, exc: openai.APIConnectionError):
     return JSONResponse(
         status_code=503,
         content={
             "detail": (
-                "Couldn't reach Claude (network/connection error). This is usually "
-                "a VPN, firewall, or antivirus TLS-inspection issue on your network "
-                "interrupting the upload. Disable those or switch networks, then retry."
+                "Couldn't reach Azure OpenAI (network/connection error). Check your "
+                "AZURE_OPENAI_ENDPOINT, internet, VPN, or firewall, then retry."
             )
         },
     )

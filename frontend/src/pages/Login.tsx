@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Navigate, useNavigate } from "react-router-dom";
 import {
   Alert,
   Box,
@@ -24,8 +24,10 @@ export default function Login() {
   const [info, setInfo] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  // Redirect declaratively — calling navigate() during render updates the
+  // router mid-render (the "Cannot update a component while rendering" warning).
   if (session) {
-    navigate("/", { replace: true });
+    return <Navigate to="/" replace />;
   }
 
   async function handleSubmit(e: React.FormEvent) {

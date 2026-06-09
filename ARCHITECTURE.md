@@ -1,9 +1,9 @@
 # AI Invoice Analyzer — Architecture
 
 A full-stack, AI-powered invoice processing platform. Users upload invoices
-(PDF / image / Word); the system extracts structured data with Anthropic Claude
+(PDF / image / Word); the system extracts structured data with Azure OpenAI
 (text + vision), detects duplicates, stores everything in Supabase, and answers
-natural-language questions over the invoices with Claude.
+natural-language questions over the invoices with Azure OpenAI.
 
 ---
 
@@ -29,14 +29,14 @@ natural-language questions over the invoices with Claude.
 │                                  │        └──────────────────────────┘
 │  routers/                        │
 │   ├ invoices  POST/GET/DELETE    │        ┌──────────────────────────┐
-│   ├ search    POST (AI search)   │ ─────▶ │  Anthropic Claude API    │
+│   ├ search    POST (AI search)   │ ─────▶ │  Azure OpenAI API        │
 │   └ dashboard GET stats          │        │  • extraction (tool use) │
-│                                  │        │  • vision OCR (PDF/image)│
+│                                  │        │  • vision OCR (img/pages)│
 │  services/                       │        │  • AI search answering   │
 │   ├ ocr        text extraction   │        └──────────────────────────┘
-│   ├ extraction Claude → fields   │
+│   ├ extraction model → fields    │
 │   ├ duplicates scored detection  │        ┌──────────────────────────┐
-│   ├ rag        Claude over rows  │ ─────▶ │  Supabase Storage        │
+│   ├ rag        model over rows   │ ─────▶ │  Supabase Storage        │
 │   └ storage    file upload+hash  │        │  bucket: invoices/<uid>/ │
 │                                  │        └──────────────────────────┘
 │  db.py  Supabase client          │
@@ -70,13 +70,18 @@ natural-language questions over the invoices with Claude.
 - **Auth** — email/password, issues JWTs.
 - **RLS** — every table policy ties rows to `auth.uid()`.
 
-### AI (Anthropic Claude)
-- **Extraction** — Claude with a forced tool call → strict structured fields.
-- **Vision OCR** — scanned PDFs and images are sent to Claude directly (no Tesseract).
-- **AI search** — Claude answers questions over the user's invoice rows (loaded
-  from Postgres into its context window). No embeddings / vector DB needed.
+### AI (Azure OpenAI)
+- Accessed via the `openai` Python SDK's `AzureOpenAI` client.
+- **Extraction** — a forced function/tool call (`tool_choice` forcing a
+  `save_invoice` function) → strict JSON arguments parsed into the 7 fields.
+- **Vision OCR** — images are sent as base64 data URLs; scanned PDFs (no text
+  layer) are rendered to page PNGs with PyMuPDF (fitz) and sent as images
+  (capped at 5 pages). The chat API accepts images, not PDFs. No Tesseract.
+- **AI search** — the model answers questions over the user's invoice rows
+  (loaded from Postgres into its context window). No embeddings / vector DB needed.
 - **No training / fine-tuning.** Prompt engineering only.
-- Model is configurable via `ANTHROPIC_MODEL` (default `claude-opus-4-8`).
+- The deployment is configurable via `AZURE_OPENAI_DEPLOYMENT` (the Azure
+  deployment name of a vision-capable model, e.g. a gpt-4o deployment).
 
 ---
 
@@ -89,8 +94,9 @@ natural-language questions over the invoices with Claude.
      • PDF text layer (pdfplumber)
      • DOCX         → python-docx
      • scanned PDF / image → "" (no text layer; use vision in step 4)
-4. extraction → if text present: Claude text extraction;
-                else (scanned PDF / image): Claude vision OCR + extraction → 7 fields
+4. extraction → if text present: Azure OpenAI text extraction;
+                else (scanned PDF → PyMuPDF page PNGs / image): Azure OpenAI
+                vision OCR + extraction → 7 fields
 5. duplicates.evaluate()      → compare vs user's existing invoices (scored)
 6. insert into `invoices`     → metadata + duplicate verdict
 7. return extracted data + duplicate verdict + text preview
@@ -99,10 +105,10 @@ natural-language questions over the invoices with Claude.
 ### Text-extraction routing
 | Input | Detection | Path |
 |-------|-----------|------|
-| PDF (digital) | text layer length ≥ 50 chars | `pdfplumber` → Claude (text) |
-| PDF (scanned) | text layer < 50 chars | Claude vision (PDF document block) |
-| JPG / PNG | mime / extension | Claude vision (image block) |
-| DOCX | mime / extension | `python-docx` → Claude (text) |
+| PDF (digital) | text layer length ≥ 50 chars | `pdfplumber` → model (text) |
+| PDF (scanned) | text layer < 50 chars | PyMuPDF → page PNGs → model vision (≤ 5 pages) |
+| JPG / PNG | mime / extension | model vision (base64 data-URL image) |
+| DOCX | mime / extension | `python-docx` → model (text) |
 
 ### Duplicate detection (scored, threshold 70%)
 | Signal | Confidence |
@@ -116,12 +122,12 @@ Plus `fraud_flags()`: GST math check (`subtotal + gst ≈ total`).
 
 ### AI search (`POST /search`)
 ```
-question → load the user's invoice rows from Postgres (RLS-scoped, capped)
+question → load the user's invoice rows from Postgres (RLS-scoped, capped at 500)
         → format as a compact CSV table
-        → Claude answers the question over that table
+        → Azure OpenAI answers the question over that table
         → { answer, matched_invoice_ids }
 ```
-Claude's large context window holds the invoice table directly, so no embeddings
+The model's large context window holds the invoice table directly, so no embeddings
 or vector search are required at MVP scale.
 
 ---
@@ -146,8 +152,8 @@ or vector search are required at MVP scale.
 | created_at | timestamptz | |
 
 > Note: `schema.sql` still defines an `invoice_chunks` table and a
-> `match_invoice_chunks` RPC from the original pgvector design. They are **unused**
-> in the current Claude-based AI search and can be ignored or dropped.
+> `match_invoice_chunks` RPC from the original vector design. They are **unused
+> / legacy** in the current Azure OpenAI-based AI search and can be ignored or dropped.
 
 ---
 
@@ -174,7 +180,7 @@ Frontend → Backend: POST /invoices (file, Bearer JWT)
 Backend → Supabase Auth: validate JWT → user_id
 Backend → Supabase Storage: upload file
 Backend → (ocr) extract text layer (if any)
-Backend → Claude: extract structured fields (text, or vision for scans/images)
+Backend → Azure OpenAI: extract structured fields (text, or vision for scans/images)
 Backend → Supabase DB: SELECT existing invoices (dup check)
 Backend → Supabase DB: INSERT invoice
 Backend → Frontend: { invoice, extracted, duplicate, preview }
@@ -189,8 +195,8 @@ Frontend → User: show extracted data + duplicate warning
 |-------|-----------|
 | Frontend | React 18, TypeScript, Vite, Material UI, Recharts, React Router |
 | Backend | Python 3.12, FastAPI, Uvicorn, Pydantic |
-| AI | Anthropic Claude (default `claude-opus-4-8`) — extraction, vision OCR, AI search |
-| Parsing | pdfplumber, python-docx (Claude vision handles scans/images) |
+| AI | Azure OpenAI (vision-capable deployment, e.g. gpt-4o) — extraction + vision OCR + AI search |
+| Parsing | pdfplumber, python-docx, PyMuPDF (renders scanned PDF pages to images) |
 | Database | Supabase Postgres |
 | Storage / Auth | Supabase Storage, Supabase Auth (JWT), Row Level Security |
 | Dedup | rapidfuzz (fuzzy vendor matching) + hashing |
