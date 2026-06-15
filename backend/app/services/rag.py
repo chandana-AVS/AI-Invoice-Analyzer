@@ -1,29 +1,61 @@
-"""AI search over invoices (Azure OpenAI or Google Gemini).
+"""Offline search over invoices — no external APIs, no LLM.
 
-Instead of vector/pgvector retrieval we load the user's invoices from the
-database and let the model answer the natural-language question over them. Simple,
-accurate, and needs no embedding model for an MVP-scale dataset.
+For an MVP-scale dataset we answer natural-language questions with simple,
+deterministic logic:
+
+- Keyword match the question against vendor / invoice number / GSTIN / date.
+- Detect aggregate intent ("total", "how much", "sum", "count", "how many")
+  and compute it over the matched rows.
+- Otherwise list the matched invoices.
+
+This is intentionally modest compared to an LLM, but it is fully offline and
+predictable. The return shape (answer text + matched ids) is unchanged, so the
+/search endpoint and frontend keep working.
 """
+from __future__ import annotations
+
+import re
+
 from app.db import get_supabase
-from app.services.llm import get_llm
 
-client, _MODEL = get_llm()
+_MAX_INVOICES = 1000
 
-# Cap how many invoices we feed Claude in one go (keeps tokens/cost bounded).
-_MAX_INVOICES = 500
+# Words that don't help narrow a search (so we don't match on them).
+_STOPWORDS = {
+    "the", "a", "an", "of", "for", "to", "in", "on", "at", "is", "are", "was",
+    "were", "how", "much", "many", "what", "which", "show", "list", "me", "my",
+    "all", "total", "sum", "count", "invoice", "invoices", "spent", "spend",
+    "did", "i", "and", "or", "from", "by", "with", "give", "tell",
+}
 
-_SYSTEM = (
-    "You answer questions about the user's invoices using ONLY the data provided. "
-    "Be concise. Show amounts in Indian Rupees (₹). If the data doesn't contain "
-    "the answer, say so."
-)
+_AGG_TOTAL = re.compile(r"\b(total|sum|how much|spent|spend|amount)\b", re.I)
+_AGG_COUNT = re.compile(r"\b(how many|count|number of)\b", re.I)
+
+
+def _rupees(value: float) -> str:
+    return f"₹{value:,.2f}"
+
+
+def _keywords(question: str) -> list[str]:
+    tokens = re.findall(r"[A-Za-z0-9]+", question.lower())
+    return [t for t in tokens if t not in _STOPWORDS and len(t) > 1]
+
+
+def _row_matches(row: dict, keywords: list[str]) -> bool:
+    if not keywords:
+        return True  # no specific filter -> consider all rows
+    haystack = " ".join(
+        str(row.get(f) or "")
+        for f in ("vendor_name", "invoice_number", "gstin", "invoice_date")
+    ).lower()
+    return any(kw in haystack for kw in keywords)
 
 
 def search(user_id: str, question: str) -> tuple[str, list[str]]:
-    """Answer a natural-language question over the user's invoices."""
-    supabase = get_supabase()
+    """Answer a question over the user's invoices, fully offline."""
     rows = (
-        supabase.table("invoices")
+        get_supabase()
+        .table("invoices")
         .select(
             "id, invoice_number, vendor_name, gstin, invoice_date, "
             "subtotal, gst_amount, total_amount, is_duplicate"
@@ -35,33 +67,38 @@ def search(user_id: str, question: str) -> tuple[str, list[str]]:
         .data
         or []
     )
-
     if not rows:
         return ("You have no invoices yet. Upload some to ask questions about them.", [])
 
-    # Compact CSV-like context.
-    header = "invoice_number,vendor,gstin,date,subtotal,gst,total,is_duplicate"
-    lines = [header]
-    for r in rows:
-        lines.append(
-            f"{r.get('invoice_number') or ''},{r.get('vendor_name') or ''},"
-            f"{r.get('gstin') or ''},{r.get('invoice_date') or ''},"
-            f"{r.get('subtotal') or ''},{r.get('gst_amount') or ''},"
-            f"{r.get('total_amount') or ''},{r.get('is_duplicate')}"
-        )
-    context = "\n".join(lines)
+    keywords = _keywords(question)
+    matched = [r for r in rows if _row_matches(r, keywords)]
+    ids = [str(r["id"]) for r in matched]
 
-    response = client.chat.completions.create(
-        model=_MODEL,
-        max_tokens=2048,
-        messages=[
-            {"role": "system", "content": _SYSTEM},
-            {
-                "role": "user",
-                "content": f"Invoice data (CSV):\n{context}\n\nQuestion: {question}",
-            },
-        ],
-    )
-    answer = response.choices[0].message.content or ""
-    matched_ids = [str(r["id"]) for r in rows]
-    return (answer, matched_ids)
+    if not matched:
+        return (f"No invoices match {' '.join(keywords) or 'your query'}.", [])
+
+    # Aggregate intents.
+    if _AGG_COUNT.search(question):
+        return (f"{len(matched)} invoice(s) match your query.", ids)
+
+    if _AGG_TOTAL.search(question):
+        total = sum(float(r.get("total_amount") or 0) for r in matched)
+        gst = sum(float(r.get("gst_amount") or 0) for r in matched)
+        scope = f" for {' '.join(keywords)}" if keywords else ""
+        return (
+            f"Total across {len(matched)} invoice(s){scope}: {_rupees(total)} "
+            f"(of which GST {_rupees(gst)}).",
+            ids,
+        )
+
+    # Otherwise: list the matches (cap the text for readability).
+    parts = []
+    for r in matched[:20]:
+        parts.append(
+            f"- {r.get('vendor_name') or 'Unknown'} | "
+            f"{r.get('invoice_number') or 'no number'} | "
+            f"{r.get('invoice_date') or 'no date'} | "
+            f"{_rupees(float(r.get('total_amount') or 0))}"
+        )
+    more = "" if len(matched) <= 20 else f"\n…and {len(matched) - 20} more."
+    return (f"Found {len(matched)} matching invoice(s):\n" + "\n".join(parts) + more, ids)

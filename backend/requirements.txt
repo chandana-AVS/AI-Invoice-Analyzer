@@ -8,18 +8,20 @@ pydantic-settings==2.7.1
 # --- Supabase / DB ---
 supabase==2.11.0                 # python client (Postgres + Storage + Auth)
 
-# --- AI: Azure OpenAI / Google Gemini (extraction via vision/text + AI search) ---
-# Gemini is reached through its OpenAI-compatible endpoint, so no extra SDK needed.
-openai>=1.40.0
-
 # --- Text extraction ---
 pdfplumber==0.11.5               # PDF text layer
 PyMuPDF==1.25.1                  # fast PDF + render fallback
-pdf2image==1.17.0                # scanned PDF -> images (needs poppler)
-pytesseract==0.3.13              # OCR (needs Tesseract installed)
 Pillow==11.1.0                   # image handling
 python-docx==1.1.2               # .docx
+
+# --- Offline OCR (no external binaries; pure-Python, runs on CPU) ---
+# EasyOCR pulls PyTorch. Models download once on first use, then run offline.
+easyocr==1.7.2
+numpy>=1.26,<2.0                 # EasyOCR/torch image arrays
 
 # --- utils ---
 rapidfuzz==3.11.0                # fuzzy vendor matching for duplicates
 python-dotenv==1.0.1
+
+# --- dev / test ---
+pytest==8.3.4                    # unit tests (tests/) — no API keys/PDFs needed

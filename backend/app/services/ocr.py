@@ -3,12 +3,11 @@
 Strategy:
 - Digital PDF (has a text layer) -> pdfplumber text.
 - DOCX -> python-docx text.
-- Scanned PDF / images -> NO text here; the caller sends the raw file to
-  Claude's multimodal model (see extraction.extract_invoice_from_file), which
-  does OCR + extraction in one step. This avoids needing Tesseract/Poppler.
+- Scanned PDF / images -> NO text here; the caller falls back to offline OCR
+  (see local_ocr.ocr_file, EasyOCR). This avoids needing Tesseract/Poppler.
 
 `extract_text` returns the best plain text it can WITHOUT external binaries.
-If it returns "" (or very little), the caller should fall back to vision.
+If it returns "" (or very little), the caller should fall back to OCR.
 """
 import io
 
@@ -18,7 +17,7 @@ from docx import Document
 # Minimum chars before we trust a PDF's text layer; below this -> use vision.
 SCANNED_PDF_THRESHOLD = 50
 
-# Mime types Claude can read directly as a file (vision fallback).
+# Mime types we can OCR offline when there's no text layer.
 VISION_MIME_TYPES = {"application/pdf", "image/jpeg", "image/png"}
 
 _EXT_TO_MIME = {

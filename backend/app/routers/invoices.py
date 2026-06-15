@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from app.auth import get_current_user_id
 from app.db import get_supabase
 from app.schemas import InvoiceOut, UploadResponse
-from app.services import duplicates, extraction, ocr, storage
+from app.services import duplicates, local_ocr, ocr, rules_extractor, storage
 
 router = APIRouter(prefix="/invoices", tags=["invoices"])
 
@@ -23,7 +23,7 @@ async def upload_invoice(
     file: UploadFile = File(...),
     user_id: str = Depends(get_current_user_id),
 ):
-    """Full pipeline: store file -> extract text -> LLM extract -> dup check -> save -> embed."""
+    """Full pipeline: store file -> extract/OCR text -> rules extract -> dup check -> save."""
     data = await file.read()
     content_type = file.content_type or ""
     if content_type not in _SUPPORTED and not (file.filename or "").lower().endswith(
@@ -40,17 +40,17 @@ async def upload_invoice(
     fhash = storage.file_hash(data)
     file_path = storage.upload_file(user_id, file.filename or "invoice", data, content_type)
 
-    # 2. Extract text (PDF/image/docx) and 3. LLM structured extraction.
-    text = ocr.extract_text(data, content_type, file.filename or "")
-    effective_mime = ocr.guess_mime(content_type, file.filename or "")
-    if len(text.strip()) >= ocr.SCANNED_PDF_THRESHOLD:
-        # Digital PDF / DOCX with a usable text layer.
-        extracted = extraction.extract_invoice(text)
-    elif effective_mime in ocr.VISION_MIME_TYPES:
-        # Scanned PDF or image — let Claude read the file directly (vision OCR).
-        extracted = extraction.extract_invoice_from_file(data, effective_mime)
-    else:
-        extracted = extraction.extract_invoice(text)
+    # 2. Get the invoice text, fully offline:
+    #    - digital PDF / DOCX -> text layer (pdfplumber)
+    #    - scanned PDF / image -> EasyOCR (no external APIs, no binaries)
+    filename = file.filename or ""
+    text = ocr.extract_text(data, content_type, filename)
+    effective_mime = ocr.guess_mime(content_type, filename)
+    if len(text.strip()) < ocr.SCANNED_PDF_THRESHOLD and effective_mime in ocr.VISION_MIME_TYPES:
+        text = local_ocr.ocr_file(data, effective_mime)
+
+    # 3. Offline rules-based structured extraction (no LLM / external API).
+    extracted = rules_extractor.extract_fields(text, filename)
 
     # 4. Duplicate detection against this user's existing invoices.
     existing = (
