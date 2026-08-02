@@ -23,6 +23,11 @@ class Settings(BaseSettings):
     # App
     cors_origins: str = "http://localhost:5173,http://localhost:3000"
 
+    # Ollama configuration
+    ollama_base_url: str = "http://localhost:11434"
+    ollama_embedding_model: str = "nomic-embed-text"  # Fast, accurate embeddings
+    ollama_llm_model: str = "llama2"  # LLM for generating search answers
+
     @property
     def cors_origins_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]

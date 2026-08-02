@@ -11,6 +11,8 @@ import { supabase } from "../lib/supabase";
 interface AuthState {
   session: Session | null;
   loading: boolean;
+  darkMode: boolean;
+  setDarkMode: (mode: boolean) => void;
   signIn: (email: string, password: string) => Promise<void>;
   signUp: (email: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
@@ -18,7 +20,15 @@ interface AuthState {
 
 const AuthContext = createContext<AuthState | undefined>(undefined);
 
-export function AuthProvider({ children }: { children: ReactNode }) {
+export function AuthProvider({
+  children,
+  darkMode,
+  setDarkMode,
+}: {
+  children: ReactNode;
+  darkMode: boolean;
+  setDarkMode: (mode: boolean) => void;
+}) {
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -34,7 +44,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   async function signIn(email: string, password: string) {
-    const { error } = await supabase.auth.signInWithPassword({ email, password });
+    const { error } = await supabase.auth.signInWithPassword({
+      email,
+      password,
+    });
     if (error) throw error;
   }
 
@@ -48,7 +61,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   return (
-    <AuthContext.Provider value={{ session, loading, signIn, signUp, signOut }}>
+    <AuthContext.Provider
+      value={{
+        session,
+        loading,
+        signIn,
+        signUp,
+        signOut,
+        darkMode,
+        setDarkMode,
+      }}
+    >
       {children}
     </AuthContext.Provider>
   );

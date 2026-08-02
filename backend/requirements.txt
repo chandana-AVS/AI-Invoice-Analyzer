@@ -19,6 +19,10 @@ python-docx==1.1.2               # .docx
 easyocr==1.7.2
 numpy>=1.26,<2.0                 # EasyOCR/torch image arrays
 
+# --- Offline LLM & embeddings ---
+ollama==0.3.5                    # Ollama client for local LLM + embeddings
+faiss-cpu==1.8.0                 # Vector similarity search (CPU version)
+
 # --- utils ---
 rapidfuzz==3.11.0                # fuzzy vendor matching for duplicates
 python-dotenv==1.0.1

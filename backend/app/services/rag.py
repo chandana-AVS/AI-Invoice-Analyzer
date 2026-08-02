@@ -1,58 +1,64 @@
-"""Offline search over invoices — no external APIs, no LLM.
+"""LLM-based search over invoices using Ollama embeddings and vector similarity.
 
-For an MVP-scale dataset we answer natural-language questions with simple,
-deterministic logic:
-
-- Keyword match the question against vendor / invoice number / GSTIN / date.
-- Detect aggregate intent ("total", "how much", "sum", "count", "how many")
-  and compute it over the matched rows.
-- Otherwise list the matched invoices.
-
-This is intentionally modest compared to an LLM, but it is fully offline and
-predictable. The return shape (answer text + matched ids) is unchanged, so the
-/search endpoint and frontend keep working.
+Strategy:
+- Generate embeddings for invoice summaries using Ollama
+- Store embeddings in FAISS for fast similarity search
+- Use Ollama LLM to generate natural language answers based on matched invoices
+- Fully offline: Ollama runs locally, no external APIs
 """
 from __future__ import annotations
 
-import re
+import logging
+from typing import Optional
 
 from app.db import get_supabase
+from app.services.ollama_integration import generate_search_answer, is_ollama_available
+from services.embeddings import get_embedding
+from services.vector_store import search as vector_search
+
+logger = logging.getLogger(__name__)
 
 _MAX_INVOICES = 1000
 
-# Words that don't help narrow a search (so we don't match on them).
-_STOPWORDS = {
-    "the", "a", "an", "of", "for", "to", "in", "on", "at", "is", "are", "was",
-    "were", "how", "much", "many", "what", "which", "show", "list", "me", "my",
-    "all", "total", "sum", "count", "invoice", "invoices", "spent", "spend",
-    "did", "i", "and", "or", "from", "by", "with", "give", "tell",
-}
-
-_AGG_TOTAL = re.compile(r"\b(total|sum|how much|spent|spend|amount)\b", re.I)
-_AGG_COUNT = re.compile(r"\b(how many|count|number of)\b", re.I)
-
 
 def _rupees(value: float) -> str:
+    """Format value as Indian Rupees."""
     return f"₹{value:,.2f}"
 
 
-def _keywords(question: str) -> list[str]:
-    tokens = re.findall(r"[A-Za-z0-9]+", question.lower())
-    return [t for t in tokens if t not in _STOPWORDS and len(t) > 1]
-
-
-def _row_matches(row: dict, keywords: list[str]) -> bool:
-    if not keywords:
-        return True  # no specific filter -> consider all rows
-    haystack = " ".join(
-        str(row.get(f) or "")
-        for f in ("vendor_name", "invoice_number", "gstin", "invoice_date")
-    ).lower()
-    return any(kw in haystack for kw in keywords)
+def _invoice_summary(invoice: dict) -> str:
+    """Create a text summary of an invoice for embedding and search."""
+    parts = []
+    
+    if vendor := invoice.get("vendor_name"):
+        parts.append(f"Vendor: {vendor}")
+    if inv_num := invoice.get("invoice_number"):
+        parts.append(f"Invoice Number: {inv_num}")
+    if date := invoice.get("invoice_date"):
+        parts.append(f"Date: {date}")
+    if gstin := invoice.get("gstin"):
+        parts.append(f"GSTIN: {gstin}")
+    if amount := invoice.get("total_amount"):
+        parts.append(f"Total: {_rupees(float(amount))}")
+    if gst := invoice.get("gst_amount"):
+        parts.append(f"GST: {_rupees(float(gst))}")
+    
+    return " | ".join(parts) if parts else "Invoice"
 
 
 def search(user_id: str, question: str) -> tuple[str, list[str]]:
-    """Answer a question over the user's invoices, fully offline."""
+    """Search invoices using LLM-based vector similarity search.
+    
+    Falls back to basic listing if Ollama is unavailable.
+    
+    Args:
+        user_id: User ID to filter invoices
+        question: Natural language question
+    
+    Returns:
+        Tuple of (answer_text, matched_invoice_ids)
+    """
+    # Fetch user's invoices
     rows = (
         get_supabase()
         .table("invoices")
@@ -67,31 +73,63 @@ def search(user_id: str, question: str) -> tuple[str, list[str]]:
         .data
         or []
     )
+    
     if not rows:
         return ("You have no invoices yet. Upload some to ask questions about them.", [])
+    
+    # Check if Ollama is available
+    if not is_ollama_available():
+        logger.warning("Ollama not available, falling back to basic listing")
+        return _fallback_search(rows, question)
+    
+    # Generate embedding for the question
+    question_embedding = get_embedding(question)
+    if not question_embedding:
+        logger.warning("Failed to generate embedding for question, falling back")
+        return _fallback_search(rows, question)
+    
+    # Search vector store for similar invoices
+    # Note: In production, you'd want to build and persist the index during upload
+    results = vector_search(question_embedding, user_id, k=20)
+    
+    if not results:
+        logger.info(f"No vector search results for user {user_id}, falling back to listing")
+        return _fallback_search(rows, question)
+    
+    # Get matched invoice IDs
+    matched_ids = [r["invoice_id"] for r in results]
+    matched_invoices = [inv for inv in rows if str(inv["id"]) in matched_ids]
+    
+    if not matched_invoices:
+        return ("No invoices matched your query.", [])
+    
+    # Generate LLM answer
+    answer = generate_search_answer(question, matched_invoices)
+    
+    return (answer, [str(inv["id"]) for inv in matched_invoices])
 
-    keywords = _keywords(question)
-    matched = [r for r in rows if _row_matches(r, keywords)]
-    ids = [str(r["id"]) for r in matched]
 
+def _fallback_search(rows: list[dict], question: str) -> tuple[str, list[str]]:
+    """Fallback search when Ollama is unavailable (basic keyword + listing)."""
+    import re
+    
+    # Basic keyword matching
+    keywords_pattern = r"\\b(" + question.lower() + r")\\b"
+    matched = []
+    
+    for row in rows:
+        haystack = " ".join(
+            str(row.get(f) or "")
+            for f in ("vendor_name", "invoice_number", "gstin", "invoice_date")
+        ).lower()
+        
+        if any(keyword in haystack for keyword in question.lower().split()):
+            matched.append(row)
+    
     if not matched:
-        return (f"No invoices match {' '.join(keywords) or 'your query'}.", [])
-
-    # Aggregate intents.
-    if _AGG_COUNT.search(question):
-        return (f"{len(matched)} invoice(s) match your query.", ids)
-
-    if _AGG_TOTAL.search(question):
-        total = sum(float(r.get("total_amount") or 0) for r in matched)
-        gst = sum(float(r.get("gst_amount") or 0) for r in matched)
-        scope = f" for {' '.join(keywords)}" if keywords else ""
-        return (
-            f"Total across {len(matched)} invoice(s){scope}: {_rupees(total)} "
-            f"(of which GST {_rupees(gst)}).",
-            ids,
-        )
-
-    # Otherwise: list the matches (cap the text for readability).
+        matched = rows[:20]  # Return recent if nothing matches
+    
+    # List the matches
     parts = []
     for r in matched[:20]:
         parts.append(
@@ -100,5 +138,9 @@ def search(user_id: str, question: str) -> tuple[str, list[str]]:
             f"{r.get('invoice_date') or 'no date'} | "
             f"{_rupees(float(r.get('total_amount') or 0))}"
         )
+    
     more = "" if len(matched) <= 20 else f"\n…and {len(matched) - 20} more."
-    return (f"Found {len(matched)} matching invoice(s):\n" + "\n".join(parts) + more, ids)
+    return (
+        f"(Ollama unavailable) Found {len(matched)} invoices:\n" + "\n".join(parts) + more,
+        [str(r["id"]) for r in matched],
+    )
